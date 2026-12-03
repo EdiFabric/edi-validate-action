@@ -1,0 +1,57 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # The made-up samples from edifabric-mcp: a valid 837P, and one with an error, in a subfolder.
+      - name: Get the samples
+        shell: bash
+        run: |
+          mkdir -p edi/claims
+          base=https://raw.githubusercontent.com/EdiFabric/edifabric-mcp/main/samples
+          curl -fsSL "$base/837p-claim.txt" -o edi/837p-claim.txt
+          curl -fsSL "$base/837p-claim-error.txt" -o edi/claims/837p-claim-error.txt
+
+      - name: A valid file
+        id: valid
+        uses: ./
+        with:
+          files: edi/837p-claim.txt
+          serial: ${{ secrets.EDIFABRIC_SERIAL }}
+          sarif-file: valid.sarif
+
+      - name: A folder with an error
+        id: invalid
+        uses: ./
+        with:
+          files: edi/
+          snip: 4
+          fail-on-error: false
+          serial: ${{ secrets.EDIFABRIC_SERIAL }}
+
+      - name: Check the outputs
+        shell: bash
+        env:
+          VALID: ${{ steps.valid.outputs.valid }}
+          INVALID: ${{ steps.invalid.outputs.valid }}
+          ERRORS: ${{ steps.invalid.outputs.error-count }}
+          CODE: ${{ steps.invalid.outputs.exit-code }}
+        run: |
+          echo "valid: $VALID, invalid: $INVALID, errors: $ERRORS, exit code: $CODE"
+          [ "$VALID" = true ] && [ "$INVALID" = false ] && [ "$ERRORS" = 1 ] && [ "$CODE" = 1 ]
