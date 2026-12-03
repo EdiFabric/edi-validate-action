@@ -1,0 +1,127 @@
+name: ediFabric EDI Validate
+description: Validate X12 and HIPAA EDI files, up to SNIP level 4, and show each error on its line of the file in pull requests.
+author: EdiFabric
+
+branding:
+  icon: check-square
+  color: blue
+
+inputs:
+  files:
+    description: >-
+      The EDI files to validate: files, folders or patterns such as inbound/*.837, separated by spaces or new lines.
+      Folders include their files that don't start with a dot, and their subfolders unless recursive is false.
+    required: true
+  recursive:
+    description: Whether folders include their subfolders.
+    default: 'true'
+  snip:
+    description: The HIPAA SNIP level to validate up to, 1 to 4. Without it, the validator's default applies.
+    default: ''
+  max-errors:
+    description: The most errors to report for each file. Without it, the validator's default applies.
+    default: ''
+  serial:
+    description: >-
+      Your ediFabric serial, from a secret, such as secrets.EDIFABRIC_SERIAL. Without it, the free demo serial is used,
+      which has a small daily quota and isn't for production.
+    default: ''
+  token:
+    description: A token issued for you, such as an offline token for Enterprise or Perpetual, from a secret. It makes no license calls.
+    default: ''
+  cache-token:
+    description: >-
+      Whether to keep the license token between runs with the Actions cache. Use it on the Developer plan, where each
+      new build machine otherwise takes one of the plan's machines for the day.
+    default: 'false'
+  map:
+    description: A map.json with local or custom models, relative to the workspace.
+    default: ''
+  offline:
+    description: Whether to use only the models in map, and download none.
+    default: 'false'
+  sarif-file:
+    description: Where to write the SARIF report, relative to the workspace.
+    default: edifabric.sarif
+  upload-sarif:
+    description: >-
+      Whether to upload the SARIF report to GitHub code scanning, which keeps the errors as alerts. The job needs the
+      security-events write permission, and private repositories need GitHub Code Security.
+    default: 'false'
+  fail-on-error:
+    description: Whether the step fails when a file has errors. License, model and file problems always fail it.
+    default: 'true'
+  version:
+    description: The version of @edifabric/mcp, which has the edifabric command, such as 1.2.0.
+    default: latest
+  node-version:
+    description: The Node.js version to run it with, 18 or later.
+    default: '22'
+
+outputs:
+  valid:
+    description: "'true' when every file is valid."
+    value: ${{ steps.validate.outputs.valid }}
+  error-count:
+    description: The number of errors found.
+    value: ${{ steps.report.outputs.error-count }}
+  exit-code:
+    description: The exit code of edifabric validate. 0 valid, 1 errors found, 2 wrong input, 3 license, 4 no model, 5 file, 6 other.
+    value: ${{ steps.validate.outputs.exit-code }}
+  sarif-file:
+    description: The SARIF report.
+    value: ${{ inputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - if: inputs.cache-token == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/edifabric-token-cache
+        key: edifabric-token-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: edifabric-token-${{ runner.os }}-
+
+    - id: validate
+      shell: bash
+      env:
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_RECURSIVE: ${{ inputs.recursive }}
+        INPUT_SNIP: ${{ inputs.snip }}
+        INPUT_MAX_ERRORS: ${{ inputs.max-errors }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_VERSION: ${{ inputs.version }}
+        EDIFABRIC_SERIAL: ${{ inputs.serial }}
+        EDIFABRIC_TOKEN: ${{ inputs.token }}
+        EDIFABRIC_TOKEN_CACHE: ${{ inputs.cache-token == 'true' && format('{0}/edifabric-token-cache', runner.temp) || '' }}
+        EDIFABRIC_MAP: ${{ inputs.map }}
+        EDIFABRIC_OFFLINE: ${{ inputs.offline == 'true' && 'true' || '' }}
+      run: bash "$GITHUB_ACTION_PATH/validate.sh"
+
+    - id: report
+      shell: bash
+      env:
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        EDIFABRIC_EXIT_CODE: ${{ steps.validate.outputs.exit-code }}
+      run: node "$GITHUB_ACTION_PATH/report.mjs"
+
+    - if: inputs.upload-sarif == 'true' && hashFiles(inputs.sarif-file) != ''
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: edifabric
+
+    - shell: bash
+      env:
+        EDIFABRIC_EXIT_CODE: ${{ steps.validate.outputs.exit-code }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+      run: |
+        case "$EDIFABRIC_EXIT_CODE" in
+          0) exit 0 ;;
+          1) if [ "$INPUT_FAIL_ON_ERROR" = "true" ]; then echo "::error::The EDI files have errors."; exit 1; fi ;;
+          *) exit "${EDIFABRIC_EXIT_CODE:-6}" ;;
+        esac
